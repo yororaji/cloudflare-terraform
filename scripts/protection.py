@@ -35,14 +35,34 @@ def require(condition, message):
         raise SystemExit(message)
 
 
-def run(label, *args, data=b"", cwd=INFRA, **env):
+def run(label, *args, data=b"", cwd=INFRA, diagnostic_stderr=False, **env):
     # Never forward TF_CLI_ARGS, other provider credentials or debug settings.
-    result = subprocess.run(
-        args, cwd=cwd, input=data, capture_output=True,
-        env={"PATH": os.environ["PATH"], "HOME": os.environ["HOME"],
-             "CHECKPOINT_DISABLE": "1", **env},
-    )
-    require(result.returncode == 0, f"{label} failed. Check access and tool versions.")
+    try:
+        result = subprocess.run(
+            args, cwd=cwd, input=data, capture_output=True,
+            env={"PATH": os.environ["PATH"], "HOME": os.environ["HOME"],
+                 "CHECKPOINT_DISABLE": "1", **env},
+        )
+    except OSError as error:
+        raise SystemExit(f"{label} could not start (OS error {error.errno}). Check the tool installation and working directory.") from None
+    if result.returncode:
+        if diagnostic_stderr:
+            # Offline checks and locked-provider initialization receive no secret inputs.
+            sys.stderr.buffer.write(result.stderr)
+            detail = "Check the Terraform diagnostic above and retry."
+        elif args[0] == "op":
+            detail = "Check the 1Password CLI session and configured item or reference."
+        elif args[0] == "openssl":
+            detail = "Check that the configured PEM Document is a valid RSA key."
+        elif (b"authentication error" in result.stderr.lower()
+              or b"invalid access token" in result.stderr.lower()):
+            detail = "Cloudflare API authentication rejected; check the configured token and its permissions."
+        elif args[0] == "wrangler":
+            detail = "Check the D1 migration and token permissions before retrying."
+        else:
+            detail = "Check the configured Terraform inputs and Cloudflare access before retrying."
+        # Secret-bearing commands can quote credentials, state or plan values in diagnostics.
+        raise SystemExit(f"{label} failed (exit {result.returncode}). {detail}")
     return result.stdout
 
 
@@ -256,11 +276,12 @@ def main(action):
     existing = state.exists()
     if action == "init":
         require(not list(INFRA.glob("*tfstate*")), "Existing state or backup. Stop and review")
-        run("terraform init", "terraform", "init", "-backend=false", "-input=false", "-lockfile=readonly")
+        run("terraform init", "terraform", "init", "-backend=false", "-input=false", "-lockfile=readonly",
+            diagnostic_stderr=True)
         return
     if action == "check":
         for args in (("fmt", "-check"), ("validate",), ("test", "-filter=bindings.tftest.hcl")):
-            run("terraform " + args[0], "terraform", *args)
+            run("terraform " + args[0], "terraform", *args, diagnostic_stderr=True)
         return
 
     require(action in {"plan", "apply", "migrate"},

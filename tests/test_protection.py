@@ -73,7 +73,7 @@ protection_policy = "op://test/item/policy"
                             f'exec {shlex.join(command)} "$@"\n')
             stub.chmod(0o700)
 
-    def task(self, name, scenario="", *, answer=None, ok=True):
+    def task(self, name, scenario="", *, answer=None, ok=True, diagnostics=()):
         (self.root / "scenario").write_text(scenario)
         calls = self.root / "calls"
         calls.write_text("")
@@ -98,6 +98,8 @@ protection_policy = "op://test/item/policy"
         for hidden in ("private-token", "hidden diagnostic", "sensitive plan", "aB2Z", "PRIVATE KEY",
                        "synthetic-policy-version"):
             self.assertNotIn(hidden, output)
+        for diagnostic in diagnostics:
+            self.assertIn(diagnostic, output)
         trace = calls.read_text()
         for line in trace.splitlines():
             if line.startswith("terraform plan "):
@@ -124,6 +126,22 @@ protection_policy = "op://test/item/policy"
         self.assertNotIn("op document", calls)
         self.assertNotIn("terraform plan", calls)
         self.assertNotIn("wrangler", self.task("migrate", "account", answer="migrate", ok=False))
+
+    def test_failed_setup_keeps_safe_diagnostic_and_exit_status(self):
+        for task, operation in (("tfinit", "init"), ("tfcheck", "fmt")):
+            with self.subTest(task=task):
+                self.task(task, "offline failure", ok=False,
+                          diagnostics=("synthetic locked provider diagnostic",
+                                       f"terraform {operation} failed (exit 17)"))
+
+    def test_secret_bearing_failures_keep_details_not_payload(self):
+        self.task("plan", "failed read", ok=False,
+                  diagnostics=("op read webhook failed (exit 1)", "1Password CLI session"))
+        self.task("plan", "provider failure", ok=False,
+                  diagnostics=("terraform plan failed (exit 1)", "Cloudflare API authentication rejected"))
+        self.state.touch()
+        self.task("migrate", "migration failure", answer="migrate", ok=False,
+                  diagnostics=("wrangler d1 failed (exit 42)", "Cloudflare API authentication rejected"))
 
     def test_redeploy(self):
         self.state.touch()

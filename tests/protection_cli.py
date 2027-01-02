@@ -18,7 +18,8 @@ webhook = "aB2Z" * 16
 state = Path("terraform.tfstate")
 with (home / "calls").open("a") as log:
     print(tool, *args, file=log)
-print("hidden diagnostic", file=sys.stderr)
+if scenario != "offline failure":
+    print("hidden diagnostic", file=sys.stderr)
 assert "TF_CLI_ARGS" not in os.environ
 
 if tool == "op":
@@ -62,6 +63,7 @@ elif tool == "terraform":
         print(os.environ["TF_VAR_policy"])
         print(webhook, file=sys.stderr)
         if scenario == "provider failure":
+            print("Authentication error", file=sys.stderr)
             sys.exit(1)
     elif args[0] == "show":
         resources = {
@@ -136,11 +138,19 @@ elif tool == "terraform":
         state.touch()
     else:
         assert args[0] in ("init", "validate", "fmt", "test")
+        if scenario == "offline failure":
+            print("synthetic locked provider diagnostic", file=sys.stderr)
+            print("sensitive plan")
+            sys.exit(17)
 elif tool == "wrangler":
     assert os.environ["CLOUDFLARE_API_TOKEN"] == token
     assert os.environ["WRANGLER_WRITE_LOGS"] == "false"
     assert args == ["d1", "migrations", "apply", "DB", "--remote", "--force", "--config", "wrangler.json"]
     assert Path("migrations/0001_checks.sql").exists()
+    if scenario == "migration failure":
+        print("Authentication error", file=sys.stderr)
+        print(token, file=sys.stderr)
+        sys.exit(42)
     assert json.loads(Path("wrangler.json").read_text()) == {
         "account_id": account,
         "d1_databases": [{"binding": "DB", "database_name": db, "database_id": uuid}],
